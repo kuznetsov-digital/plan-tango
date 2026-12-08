@@ -26,6 +26,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 
 const BUILTIN_DEFAULTS = Object.freeze({
+  reviewer: "codex",
   model: null,
   effort: "high",
   max_iter: 6,
@@ -50,6 +51,7 @@ const BUILTIN_DEFAULTS = Object.freeze({
   update_check: true
 });
 
+const VALID_REVIEWERS = new Set(["codex", "claude", "gemini"]);
 const VALID_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh"]);
 const VALID_THREAD_MODES = new Set(["fresh", "continue"]);
 // final_check vocabulary: "never" | "always". The old "auto" / "force"
@@ -97,6 +99,11 @@ function parseArgs(argv) {
 function validateValue(key, value, source) {
   // null is the sentinel for "use default" only on optional-string fields
   switch (key) {
+    case "reviewer":
+      if (!VALID_REVIEWERS.has(value)) {
+        emitErr("invalid_value", `reviewer must be one of ${[...VALID_REVIEWERS].join(", ")}`, { field: key, source, got: value });
+      }
+      return;
     case "model":
     case "codex_profile":
       if (value !== null && typeof value !== "string") {

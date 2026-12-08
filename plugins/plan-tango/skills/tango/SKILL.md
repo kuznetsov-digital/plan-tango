@@ -37,7 +37,8 @@ Args from `$ARGUMENTS`:
 **Common flags**:
 - `--max-iter N` (default 6, hard cap 12; at the cap step 21's max-iter-reached handling prompts +4 / custom / stop / abort).
 - `--effort none|minimal|low|medium|high|xhigh` (default `high`; `minimal` is rejected by Codex when image_gen/web_search are on — use `low` for fast).
-- `--model <m>` (default unset — Codex picks from `~/.codex/config.toml`).
+- `--reviewer codex|claude|gemini` (default `codex`; `claude` and `gemini` run via `agy -p --mode plan --sandbox` in `run-agy-review.mjs`).
+- `--model <m>` (default unset — backend chooses its own default: `~/.codex/config.toml` for `codex`, `claude-sonnet-5-5-high` for `claude`, `gemini-4-neon-high` for `gemini`).
 - `--lenient` — stop on "no critical/major" instead of strict ALLOW.
 - `--final-check` — opt in to Opus sanity-check on converged statuses (sets `final_check="always"`).
 - `--resume` — resume from saved state for the same slug.
@@ -54,7 +55,7 @@ Default thread mode is `continue` (reuses one Codex thread; injects `<reset_iter
 
 `init.mjs` consolidates Phase A+B (formerly 11 stepped operations) into one Bash call. Internally it composes existing helpers (`plan-paths`, `load-config`, `lock`, `workspace`) — no new logic, just chained orchestration with internal cleanup on failure.
 
-1. **Build CLI JSON** from `$ARGUMENTS` into a flat object with these keys (using `_` for `-` per loader contract): `max_iter`, `effort`, `model`, `lenient`, `quiet`, `verbose_report_flag`, `final_check_flag` (canonical, set by `--final-check`), `continue_thread`, `fresh_each`, `fast`, `service_tier`, `codex_profile`. Only pass `no_final_check` / `force_final_check` if the user literally typed the removed `--no-final-check` / `--force-final-check` flags — the loader hard-errors on them naming the canonical `--final-check` (do not synthesize them otherwise). See [references/advanced-config.md](references/advanced-config.md) for the advanced flags.
+1. **Build CLI JSON** from `$ARGUMENTS` into a flat object with these keys (using `_` for `-` per loader contract): `reviewer` (include ONLY when `--reviewer` was explicitly passed), `max_iter`, `effort`, `model`, `lenient`, `quiet`, `verbose_report_flag`, `final_check_flag` (canonical, set by `--final-check`), `continue_thread`, `fresh_each`, `fast`, `service_tier`, `codex_profile`. Only pass `no_final_check` / `force_final_check` if the user literally typed the removed `--no-final-check` / `--force-final-check` flags — the loader hard-errors on them naming the canonical `--final-check` (do not synthesize them otherwise). See [references/advanced-config.md](references/advanced-config.md) for the advanced flags.
 2. **Run init**:
     ```bash
     node ${CLAUDE_PLUGIN_ROOT}/skills/tango/scripts/init.mjs \
@@ -76,7 +77,8 @@ Default thread mode is `continue` (reuses one Codex thread; injects `<reset_iter
     - **Print each `warnings` entry** to the user (deprecation notices). Always print, even with `--quiet`.
     - If `lock_took_over_stale === true`, log: "Took over stale lock from prior session."
     - **Wrong-worktree guard**: if `plan_file_refs_missing_fraction > 0.5` AND `plan_file_refs_total >= 4`, most relative paths the plan references don't exist under `repo_root` — likely the run was launched from the wrong repo root (this has burned ~50-minute runs). Print the missing list (show up to ~10) and AskUserQuestion: "Most plan file refs are missing under {repo_root} — continue anyway / abort / re-run with the correct repo root?". On **abort** or **re-run** → ABORT the run (release lock via the step 30 path; for re-run, tell the user to relaunch from the correct repo root). On **continue anyway** → proceed. Skip this check entirely when the guard condition is not met.
-    - **Heads-up**: print "Will call Bash(node run-codex-review.mjs) up to {state.settings.max_iter} times. Allowlist via `/fewer-permission-prompts` if you'll use this often."
+    - **Active reviewer & resume switch**: resolve `active_reviewer` once after `init`: if `settings_sources.reviewer === "cli"`, use `settings.reviewer`; otherwise use `state.settings.reviewer || "codex"`. If `is_resume === true` and `active_reviewer !== (state.settings.reviewer || "codex")`, update `state.settings.reviewer = active_reviewer`, reset `state.settings.model` to `settings_sources.model === "cli" ? settings.model : null`, clear `state.codex_thread_id = null`, persist `state` to `state_path` on disk before the first resumed iteration, start that iteration with `--thread-mode fresh --resume-thread-id null`, and set `fallback_to_fresh = true` for `evaluate-stop.mjs` / `commit-iter.mjs`.
+    - **Heads-up**: print "Will call Bash(node run-codex-review.mjs / run-agy-review.mjs) up to {state.settings.max_iter} times (reviewer={active_reviewer}). Allowlist via `/fewer-permission-prompts` if you'll use this often."
 
 State shape, params shape, ledger shape: see [references/schemas.md](references/schemas.md).
 
@@ -87,7 +89,7 @@ For each iteration `N` (`state.iter` is the count of *completed* iterations, sta
 10b. **Integrity check** (BEFORE snapshot, BEFORE Codex call): compute `current_hash = sha256(plan_path)` via `plan-paths.mjs --hash`. If `!== state.last_known_plan_hash` → BREAK with status=`external-modification`. Print: "Plan modified outside skill since last completed apply (expected {short(last_known)}, got {short(current)}). Skill aborts to avoid clobbering manual edits or competing automation. Inspect snapshots in {plan}.iter*-*.bak and decide whether to re-run from scratch." Skips remaining steps (no Codex call wasted; lock released in Phase E). Protects against IDE edits between iterations, second instances, or any external write.
 11. **Snapshot**: `snapshot.mjs --plan <plan_path> --iter <N>`. **If quiet=false**: Print `[N/max] Snapshot: <result.snapshot>`.
 12. **If quiet=false**: Print `[N/max] Sending to Codex (effort=<effort>, mode=<thread_mode>, tier=<service_tier|standard>, cwd=<repo_root>)...`.
-13. **Prepare iter artifacts** via `prepare-iter.mjs` (single Bash call replaces legacy `build-prompt.mjs` + `build-params.mjs` + orchestrator-Write of `iter{N}.settings.json`). Build the codex-relevant settings JSON inline from `state.settings` (subset: `effort`, `model`, `service_tier`, `codex_profile`, `extra_codex_config` — orchestrator-only keys excluded). Then call:
+13. **Prepare iter artifacts** via `prepare-iter.mjs` (single Bash call replaces legacy `build-prompt.mjs` + `build-params.mjs` + orchestrator-Write of `iter{N}.settings.json`). Build the reviewer-relevant settings JSON inline from `state.settings` (subset: `reviewer` set to `active_reviewer`, `effort`, `model`, `service_tier`, `codex_profile`, `extra_codex_config` — orchestrator-only keys excluded). Then call:
     ```bash
     node ${CLAUDE_PLUGIN_ROOT}/skills/tango/scripts/prepare-iter.mjs \
       --slug <slug> --iter <N> \
@@ -105,9 +107,12 @@ For each iteration `N` (`state.iter` is the count of *completed* iterations, sta
     - Append ledger entry with `iteration_kind="normal"`, `action="build_script_failed"`, `note=<error>`.
     - Skip Codex spawn. Set status=`build-failed`, BREAK out of the loop.
     - Phase D pre-gate skips Opus on `build-failed` (status not in converged-* set). Phase E renders normally. Lock release in step 30 fires.
-15. **Run Codex review** via Bash on `run-codex-review.mjs`:
+15. **Run review** via Bash using the wrapper for `active_reviewer`:
     ```bash
+    # active_reviewer === "codex" (default):
     node ${CLAUDE_PLUGIN_ROOT}/skills/tango/scripts/run-codex-review.mjs <abs-path-to-iter{N}.params.json>
+    # active_reviewer === "claude" | "gemini":
+    node ${CLAUDE_PLUGIN_ROOT}/skills/tango/scripts/run-agy-review.mjs <abs-path-to-iter{N}.params.json>
     ```
     Returns one JSON object on stdout (full verdict shape per [references/schemas.md](references/schemas.md)). Wrapper output is lean by default for ALLOW/BLOCK (no `raw_final_message`/`raw_output_excerpt` — full text on disk at `last_message_path`); pass `--verbose-output` (or set `PLAN_TANGO_WRAPPER_VERBOSE=1`) when verbose-report path needs raw fields.
 16. **Parse verdict JSON** from the response. The wrapper returns the full shape — orchestrator does NOT re-parse the verdict text. Print (per-bullet quiet gating):
@@ -211,7 +216,7 @@ For each iteration `N` (`state.iter` is the count of *completed* iterations, sta
       3. If `manual` or critical/major `deferred` → BREAK status=`manual-required-after-final`.
       4. _(Off-plan check removed in 0.7.0 — Edits always target the plan file.)_
       5. Apply fixes (same as step 22 apply); append ledger with `iteration_kind="final-fix"`. Recompute last_known_plan_hash (reuse `commit-iter.mjs` if you also want the atomic state bump, or write the hash directly — the final-fix iteration is outside the normal iter counter).
-      6. ONE Codex re-review: call `run-codex-review.mjs` again with fresh params.
+      6. ONE re-review: call the active wrapper (`run-codex-review.mjs` or `run-agy-review.mjs`) again with fresh params.
          - ALLOW → BREAK status=`converged-final`.
          - BLOCK → BREAK status=`final-check-divergence` (Opus and Codex disagree). Show both finding sets. Ask user to resolve.
          - ERROR → BREAK status=`final-recheck-error`.

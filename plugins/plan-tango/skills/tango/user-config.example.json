@@ -1,4 +1,5 @@
 {
+  "reviewer": "codex",
   "model": null,
   "effort": "high",
   "max_iter": 6,
@@ -14,7 +15,8 @@
   "update_check": true,
 
   "_README": "Copy this file to ~/.claude/plan-tango/config.json and edit. CLI flags ALWAYS override these values. Validation runs on load — invalid values cause /plan-tango:tango to abort with a clear error.",
-  "_comment_model": "Codex model name (e.g. gpt-5.5, gpt-5.3-codex-spark). null = let Codex choose its own default from ~/.codex/config.toml.",
+  "_comment_reviewer": "Reviewer backend: codex (default) | claude | gemini. claude and gemini run via `agy -p --mode plan --sandbox` (run-agy-review.mjs).",
+  "_comment_model": "Reviewer model name (e.g. gpt-5.5 for codex, claude-sonnet-5-5-high for claude, gemini-4-neon-high for gemini). null = backend default.",
   "_comment_effort": "Reasoning effort: none | minimal | low | medium | high | xhigh. Lower = faster + cheaper. Default high.",
   "_comment_max_iter": "Default iteration cap (1..12). Hard cap is 12 — config can not exceed it. Continue-prompt may raise it up to 12 mid-run.",
   "_comment_thread_mode": "continue (default) — first iteration opens a Codex thread, later iterations resume it (cheaper, faster, cleaner Codex panel; uses an explicit reset-prompt at iter >= 2 to limit anchor bias). fresh — each iteration is an independent thread (use --fresh-each to override per-run).",

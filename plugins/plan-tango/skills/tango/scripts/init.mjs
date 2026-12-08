@@ -311,38 +311,7 @@ function main() {
     failNoLock("plan_invalid", "validator did not return a slug");
   }
 
-  // 3. Verify codex CLI
-  // Use shell:true on Windows to handle .cmd shim; spawnSync without shell
-  // would fail to dispatch codex.cmd directly.
-  const codexRes = spawnSync("codex", ["--version"], {
-    encoding: "utf8",
-    shell: true,
-    windowsHide: true,
-  });
-  if (codexRes.status !== 0) {
-    failNoLock(
-      "codex_cli_missing",
-      "Codex CLI not found on PATH. Install with `npm install -g @openai/codex`, then run `codex login` (or `/codex:setup`). Re-run /plan-tango:tango once codex --version succeeds."
-    );
-  }
-  const codexVersion = (codexRes.stdout || "").trim() || "unknown";
-
-  // 4. Resolve repo-root
-  const repoRes = runHelper("plan-paths.mjs", [
-    "--resolve-repo",
-    "--cwd", process.cwd(),
-    "--plan", canonicalPlanPath,
-  ]);
-  const repoInfo = parseHelperJson("plan-paths.mjs --resolve-repo", repoRes);
-  if (!repoInfo.ok) {
-    failNoLock(
-      "repo_resolve_failed",
-      `Cannot resolve repo-root: ${repoInfo._error || JSON.stringify(repoInfo)}`
-    );
-  }
-  const repoRoot = repoInfo.repo_root;
-
-  // 5. Load merged settings
+  // 3. Load merged settings (before CLI check so reviewer backend is known)
   const cfgRes = runHelper("load-config.mjs", ["--merge", "--cli", args.cli]);
   const cfg = parseHelperJson("load-config.mjs", cfgRes);
   if (cfgRes.exitCode !== 0 || cfg.error) {
@@ -360,6 +329,66 @@ function main() {
       `max_iter must be <= ${HARD_CAP_MAX_ITER}, got ${cfg.merged.max_iter}`
     );
   }
+
+  // 4. Verify reviewer CLI (honor saved reviewer on --resume when not overridden on CLI)
+  let cliCheckReviewer = cfg.merged.reviewer || "codex";
+  if (args.resume && cfg.sources?.reviewer !== "cli") {
+    const resumeStatePath = path.join(PLANS_ROOT, `${slug}-tango.state.json`);
+    if (existsSync(resumeStatePath)) {
+      try {
+        const existingState = JSON.parse(readFileSync(resumeStatePath, "utf8"));
+        cliCheckReviewer = existingState?.settings?.reviewer || "codex";
+      } catch {
+        // Invalid state JSON will be reported cleanly in step 7 after lock acquisition.
+      }
+    }
+  }
+
+  let codexVersion = "unknown";
+  if (cliCheckReviewer === "claude" || cliCheckReviewer === "gemini") {
+    const agyRes = spawnSync("agy", ["--version"], {
+      encoding: "utf8",
+      shell: false,
+      windowsHide: true,
+    });
+    if (agyRes.status !== 0) {
+      failNoLock(
+        "agy_cli_missing",
+        `Antigravity CLI (\`agy\`) not found on PATH for reviewer="${cliCheckReviewer}". Install/authenticate \`agy\` and verify \`agy --version\` succeeds.`
+      );
+    }
+    codexVersion = `agy ${(agyRes.stdout || "").trim() || "unknown"}`;
+  } else {
+    // Use shell:true on Windows to handle .cmd shim; spawnSync without shell
+    // would fail to dispatch codex.cmd directly.
+    const codexRes = spawnSync("codex", ["--version"], {
+      encoding: "utf8",
+      shell: true,
+      windowsHide: true,
+    });
+    if (codexRes.status !== 0) {
+      failNoLock(
+        "codex_cli_missing",
+        "Codex CLI not found on PATH. Install with `npm install -g @openai/codex`, then run `codex login` (or `/codex:setup`). Re-run /plan-tango:tango once codex --version succeeds."
+      );
+    }
+    codexVersion = (codexRes.stdout || "").trim() || "unknown";
+  }
+
+  // 5. Resolve repo-root
+  const repoRes = runHelper("plan-paths.mjs", [
+    "--resolve-repo",
+    "--cwd", process.cwd(),
+    "--plan", canonicalPlanPath,
+  ]);
+  const repoInfo = parseHelperJson("plan-paths.mjs --resolve-repo", repoRes);
+  if (!repoInfo.ok) {
+    failNoLock(
+      "repo_resolve_failed",
+      `Cannot resolve repo-root: ${repoInfo._error || JSON.stringify(repoInfo)}`
+    );
+  }
+  const repoRoot = repoInfo.repo_root;
 
   // 6. Acquire lock — FIRST among on-disk side effects
   const lockArgs = ["acquire", "--slug", slug, "--plan", canonicalPlanPath];

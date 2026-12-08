@@ -74,6 +74,7 @@ const RESET_BLOCK_LITERAL =
 // === Settings whitelisting (defensive — matches build-params.mjs) ===
 
 const ALLOWED_SETTINGS_KEYS = new Set([
+  "reviewer",
   "effort",
   "model",
   "service_tier",
@@ -162,6 +163,9 @@ function buildOutputSettings(s) {
   // Always include effort. Omit other keys whose value is null/empty array.
   // Exact same logic as build-params.mjs to preserve byte-compat.
   const out = { effort: s.effort };
+  if (s.reviewer !== undefined && s.reviewer !== null && s.reviewer !== "") {
+    out.reviewer = s.reviewer;
+  }
   if (s.model !== undefined && s.model !== null && s.model !== "") {
     out.model = s.model;
   }
