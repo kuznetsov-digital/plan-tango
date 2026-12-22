@@ -40,10 +40,11 @@
 //     "codex_seconds":      <float>
 //   }
 
-import { existsSync, readFileSync, writeFileSync, statSync } from "node:fs";
-import { spawn, spawnSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveCodexCommand } from "./resolve-cli.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const VERDICT_PARSER = path.join(SCRIPT_DIR, "parse-codex-verdict.mjs");
@@ -60,68 +61,8 @@ const VERBOSE_OUTPUT =
   process.env.PLAN_TANGO_WRAPPER_VERBOSE === "1" ||
   process.argv.includes("--verbose-output");
 
-// Resolve the actual codex CLI entry point. On Windows the npm shim is `codex.cmd`,
-// which Node's spawn cannot dispatch without `shell: true`. We bypass the shim entirely
-// by locating `<npm-prefix>/node_modules/@openai/codex/bin/codex.js` and spawning
-// `node <codex.js>` directly. Cross-platform, no shell escaping pitfalls.
-//
-// Returns { command: <executable>, prefixArgs: <array> } where final spawn is:
-//   spawn(command, [...prefixArgs, ...userArgs], opts)
-// On POSIX with codex on PATH and no .ps1/.cmd shim layer, we just use codex directly.
-function resolveCodexEntry() {
-  const isWin = process.platform === "win32";
-
-  // Try `where`/`which` to locate any codex* on PATH
-  const probe = isWin ? "where" : "which";
-  const probeName = isWin ? "codex" : "codex";
-  let foundPaths = [];
-  try {
-    const result = spawnSync(probe, [probeName], { encoding: "utf8" });
-    if (result.status === 0 && result.stdout) {
-      foundPaths = result.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    }
-  } catch {
-    // ignore
-  }
-
-  // On Windows, prefer locating the JS entry next to a .cmd or .ps1 shim
-  for (const p of foundPaths) {
-    if (isWin && (p.toLowerCase().endsWith(".cmd") || p.toLowerCase().endsWith(".ps1") || /\\codex$/i.test(p))) {
-      const shimDir = path.dirname(p);
-      const candidate = path.join(shimDir, "node_modules", "@openai", "codex", "bin", "codex.js");
-      try {
-        if (statSync(candidate).isFile()) {
-          return { command: process.execPath, prefixArgs: [candidate], source: "node_via_shim_dir" };
-        }
-      } catch {
-        // continue to next candidate
-      }
-    } else if (!isWin) {
-      // POSIX: codex on PATH is usually directly executable
-      return { command: p, prefixArgs: [], source: "direct_posix" };
-    }
-  }
-
-  // Heuristic for Windows: %APPDATA%/npm
-  if (isWin) {
-    const appdata = process.env.APPDATA;
-    if (appdata) {
-      const candidate = path.join(appdata, "npm", "node_modules", "@openai", "codex", "bin", "codex.js");
-      try {
-        if (statSync(candidate).isFile()) {
-          return { command: process.execPath, prefixArgs: [candidate], source: "node_via_appdata" };
-        }
-      } catch {
-        // continue
-      }
-    }
-  }
-
-  // Last-resort fallback: hope `codex` works as-is (POSIX systems where which failed but it works anyway)
-  return { command: "codex", prefixArgs: [], source: "fallback_codex_on_path" };
-}
-
-const CODEX_ENTRY = resolveCodexEntry();
+// Codex CLI resolution is handled by resolve-cli.mjs strictly from absolute
+// PATH entries (excluding CWD / repoRoot) with no `where` or `shell: true`.
 
 function tail(buf, max) {
   if (!buf) return "";
@@ -201,19 +142,25 @@ function buildCodexArgs(params, { resumeThreadId }) {
 
 function runCodex(args, promptText, repoRoot) {
   return new Promise((resolve) => {
-    const finalArgs = [...CODEX_ENTRY.prefixArgs, ...args];
+    const codexEntry = resolveCodexCommand([process.cwd(), repoRoot]);
+    if (!codexEntry) {
+      resolve({ kind: "spawn_failed", error: "codex executable not found on PATH" });
+      return;
+    }
+    const finalArgs = [...codexEntry.prefixArgs, ...args];
     if (process.env[DEBUG_ENV] === "1") {
-      process.stderr.write(`[plan-tango/run-codex-review] codex_entry: ${CODEX_ENTRY.source}\n`);
-      process.stderr.write(`[plan-tango/run-codex-review] argv: ${JSON.stringify([CODEX_ENTRY.command, ...finalArgs])}\n`);
+      process.stderr.write(`[plan-tango/run-codex-review] codex_entry: ${codexEntry.source}\n`);
+      process.stderr.write(`[plan-tango/run-codex-review] argv: ${JSON.stringify([codexEntry.command, ...finalArgs])}\n`);
     }
     let stdoutBuf = "";
     let stderrBuf = "";
     const started = Date.now();
     let child;
     try {
-      child = spawn(CODEX_ENTRY.command, finalArgs, {
+      child = spawn(codexEntry.command, finalArgs, {
         cwd: repoRoot,
         env: process.env,
+        shell: false,
         windowsHide: true,
         stdio: ["pipe", "pipe", "pipe"],
       });
@@ -361,6 +308,11 @@ async function main() {
   }
   if (!params.settings.effort || typeof params.settings.effort !== "string") {
     emitError("params_invalid_json", { path: paramsPath, missing_field: "settings.effort" });
+    return;
+  }
+
+  if (/^(claude|gemini)-/i.test(params.settings.model?.trim() || "")) {
+    emitError("reviewer_model_mismatch");
     return;
   }
 

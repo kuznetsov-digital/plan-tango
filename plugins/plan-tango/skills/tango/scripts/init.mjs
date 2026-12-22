@@ -64,6 +64,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveAgyCommand, resolveCodexCommand } from "./resolve-cli.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PLANS_ROOT = path.join(homedir(), ".claude", "plans");
@@ -220,6 +221,11 @@ function planFileRefReport(planPath, repoRoot, cap = 50) {
     } catch {
       continue;
     }
+    const relative = path.relative(repoRoot, abs);
+    if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) {
+      missing.push(ref);
+      continue;
+    }
     if (!existsSync(abs)) missing.push(ref);
   }
   return {
@@ -330,7 +336,21 @@ function main() {
     );
   }
 
-  // 4. Verify reviewer CLI (honor saved reviewer on --resume when not overridden on CLI)
+  // 4. Resolve repo-root first so CLI verification excludes both cwd and repoRoot
+  const repoRes = runHelper("plan-paths.mjs", [
+    "--resolve-repo",
+    "--cwd", process.cwd(),
+  ]);
+  const repoInfo = parseHelperJson("plan-paths.mjs --resolve-repo", repoRes);
+  if (!repoInfo.ok) {
+    failNoLock(
+      "repo_resolve_failed",
+      `Cannot resolve repo-root: ${repoInfo._error || JSON.stringify(repoInfo)}`
+    );
+  }
+  const repoRoot = repoInfo.repo_root;
+
+  // 5. Verify reviewer CLI (honor saved reviewer on --resume when not overridden on CLI)
   let cliCheckReviewer = cfg.merged.reviewer || "codex";
   if (args.resume && cfg.sources?.reviewer !== "cli") {
     const resumeStatePath = path.join(PLANS_ROOT, `${slug}-tango.state.json`);
@@ -346,11 +366,14 @@ function main() {
 
   let codexVersion = "unknown";
   if (cliCheckReviewer === "claude" || cliCheckReviewer === "gemini") {
-    const agyRes = spawnSync("agy", ["--version"], {
-      encoding: "utf8",
-      shell: false,
-      windowsHide: true,
-    });
+    const agyEntry = resolveAgyCommand([process.cwd(), repoRoot]);
+    const agyRes = agyEntry
+      ? spawnSync(agyEntry.command, [...agyEntry.prefixArgs, "--version"], {
+          encoding: "utf8",
+          shell: false,
+          windowsHide: true,
+        })
+      : { status: 1 };
     if (agyRes.status !== 0) {
       failNoLock(
         "agy_cli_missing",
@@ -359,13 +382,14 @@ function main() {
     }
     codexVersion = `agy ${(agyRes.stdout || "").trim() || "unknown"}`;
   } else {
-    // Use shell:true on Windows to handle .cmd shim; spawnSync without shell
-    // would fail to dispatch codex.cmd directly.
-    const codexRes = spawnSync("codex", ["--version"], {
-      encoding: "utf8",
-      shell: true,
-      windowsHide: true,
-    });
+    const codexEntry = resolveCodexCommand([process.cwd(), repoRoot]);
+    const codexRes = codexEntry
+      ? spawnSync(codexEntry.command, [...codexEntry.prefixArgs, "--version"], {
+          encoding: "utf8",
+          shell: false,
+          windowsHide: true,
+        })
+      : { status: 1 };
     if (codexRes.status !== 0) {
       failNoLock(
         "codex_cli_missing",
@@ -374,21 +398,6 @@ function main() {
     }
     codexVersion = (codexRes.stdout || "").trim() || "unknown";
   }
-
-  // 5. Resolve repo-root
-  const repoRes = runHelper("plan-paths.mjs", [
-    "--resolve-repo",
-    "--cwd", process.cwd(),
-    "--plan", canonicalPlanPath,
-  ]);
-  const repoInfo = parseHelperJson("plan-paths.mjs --resolve-repo", repoRes);
-  if (!repoInfo.ok) {
-    failNoLock(
-      "repo_resolve_failed",
-      `Cannot resolve repo-root: ${repoInfo._error || JSON.stringify(repoInfo)}`
-    );
-  }
-  const repoRoot = repoInfo.repo_root;
 
   // 6. Acquire lock — FIRST among on-disk side effects
   const lockArgs = ["acquire", "--slug", slug, "--plan", canonicalPlanPath];
@@ -461,6 +470,13 @@ function main() {
         lockState
       );
     }
+    if (typeof state.repo_root !== "string" || !path.isAbsolute(state.repo_root) ||
+        path.relative(repoRoot, state.repo_root) !== "") {
+      releaseLock();
+      failAfterLock("resume_project_mismatch",
+        "This review belongs to another or unknown project. Resume from its original directory.",
+        lockState);
+    }
     if (state.last_known_plan_hash !== planHash) {
       releaseLock();
       const expected = state.last_known_plan_hash
@@ -474,6 +490,27 @@ function main() {
       );
     }
     isResume = true;
+    const savedReviewer = state.settings.reviewer || "codex";
+    const reviewerChanged = cfg.sources.reviewer === "cli" && cfg.merged.reviewer !== savedReviewer;
+    if (reviewerChanged) {
+      state.settings.reviewer = cfg.merged.reviewer;
+      state.settings.model = cfg.sources.model === "cli" ? cfg.merged.model : null;
+      state.settings.effort = cfg.sources.effort === "cli" ? cfg.merged.effort : "high";
+      state.settings_sources = {
+        ...state.settings_sources, reviewer: "cli",
+        model: cfg.sources.model === "cli" ? "cli" : "default",
+        effort: cfg.sources.effort === "cli" ? "cli" : "default",
+      };
+      state.codex_thread_id = null;
+      state.reviewer_changed_at_iter = state.iter;
+      state.codex_version = codexVersion;
+      try {
+        writeFileAtomic(statePath, JSON.stringify(state, null, 2) + "\n");
+      } catch (err) {
+        releaseLock();
+        failAfterLock("state_write_failed", err.message, lockState);
+      }
+    }
   } else {
     // Fresh state — see references/schemas.md for the canonical shape.
     state = {
@@ -533,6 +570,7 @@ function main() {
     state_path: statePath,
     state,
     is_resume: isResume,
+    reviewer_changed: state.reviewer_changed_at_iter === state.iter,
     workspace_path: ws.path || path.join(PLANS_ROOT, `${slug}-tango.workspace`),
   });
 }

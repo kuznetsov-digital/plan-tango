@@ -43,10 +43,11 @@
 //   - Semver comparator is intentionally small (no semver npm dep). Pre-release tags
 //     ("-rc1", "-alpha") are recognized but always lose to their stable counterpart.
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
-import { homedir } from "node:os";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { resolveGitCommand } from "./resolve-cli.mjs";
 
 const DEFAULT_REPO = "egsok/plan-tango";
 const DEFAULT_TTL_DAYS = 7;
@@ -128,38 +129,84 @@ function writeCache(cp, payload) {
 // Run `git ls-remote --tags <url>` with a hard timeout. Returns the stdout
 // string on success, or null on any failure (timeout, non-zero exit, missing
 // git binary, etc.).
+const STRIP_GIT_ENV = new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_CONFIG",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
+  "GIT_CEILING_DIRECTORIES",
+]);
+
 function gitLsRemoteTags(repoUrl) {
   return new Promise((resolve) => {
     let resolved = false;
     let stdout = "";
+    let isolatedDir = null;
     let child;
+    const cleanup = () => {
+      if (!isolatedDir) return;
+      const dir = isolatedDir;
+      isolatedDir = null;
+      try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+    };
+    const finish = (val) => {
+      if (resolved) return;
+      resolved = true;
+      cleanup();
+      resolve(val);
+    };
     try {
-      child = spawn("git", ["ls-remote", "--tags", repoUrl], {
-        windowsHide: true,
-      });
+      const gitEntry = resolveGitCommand([process.cwd()]);
+      if (!gitEntry) {
+        finish(null);
+        return;
+      }
+      // Run inside a fresh empty subdirectory under tmpdir() with its parent set
+      // as GIT_CEILING_DIRECTORIES (Git only stops ascending at strict ancestors
+      // of cwd). Strip Git env vars case-insensitively for Windows safety.
+      const tempParent = tmpdir();
+      isolatedDir = mkdtempSync(path.join(tempParent, "plan-tango-uc-"));
+      const safeEnv = {};
+      for (const [k, v] of Object.entries(process.env)) {
+        if (!STRIP_GIT_ENV.has(k.toUpperCase())) safeEnv[k] = v;
+      }
+      safeEnv.GIT_CEILING_DIRECTORIES = path.dirname(isolatedDir);
+      child = spawn(
+        gitEntry.command,
+        [
+          ...gitEntry.prefixArgs,
+          "-c", "credential.helper=",
+          "-c", "protocol.ssh.allow=never",
+          "-c", "protocol.ext.allow=never",
+          "-c", "protocol.file.allow=never",
+          "ls-remote", "--tags", repoUrl,
+        ],
+        {
+          cwd: isolatedDir,
+          env: safeEnv,
+          shell: false,
+          windowsHide: true,
+        }
+      );
     } catch {
-      resolve(null);
+      finish(null);
       return;
     }
     const timer = setTimeout(() => {
       if (resolved) return;
-      resolved = true;
       try { child.kill(); } catch { /* ignore */ }
-      resolve(null);
+      finish(null);
     }, NETWORK_TIMEOUT_MS);
     child.stdout.on("data", (chunk) => { stdout += chunk.toString(); });
     child.stderr.on("data", () => { /* ignore stderr */ });
     child.on("error", () => {
-      if (resolved) return;
-      resolved = true;
       clearTimeout(timer);
-      resolve(null);
+      finish(null);
     });
     child.on("close", (code) => {
-      if (resolved) return;
-      resolved = true;
       clearTimeout(timer);
-      resolve(code === 0 ? stdout : null);
+      finish(code === 0 ? stdout : null);
     });
   });
 }

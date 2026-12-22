@@ -23,6 +23,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveCodexCommand } from "./resolve-cli.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PLANS_ROOT = path.join(homedir(), ".claude", "plans");
@@ -69,11 +70,14 @@ function parseHelperJson(stdout) {
 // === Checks ===
 
 function checkCodexCli() {
-  const result = spawnSync("codex", ["--version"], {
-    encoding: "utf8",
-    shell: true,
-    windowsHide: true,
-  });
+  const codexEntry = resolveCodexCommand([process.cwd()]);
+  const result = codexEntry
+    ? spawnSync(codexEntry.command, [...codexEntry.prefixArgs, "--version"], {
+        encoding: "utf8",
+        shell: false,
+        windowsHide: true,
+      })
+    : { status: 1, stderr: "codex executable not found on PATH" };
   if (result.status !== 0) {
     return {
       name: "codex_cli",

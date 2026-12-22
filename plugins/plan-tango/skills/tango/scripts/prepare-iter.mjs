@@ -54,6 +54,7 @@
 // Output (stdout, failure) AND non-zero exit:
 //   {"ok":false,"error":"<code>","detail":"<message>"}
 
+import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -83,6 +84,14 @@ const ALLOWED_SETTINGS_KEYS = new Set([
 ]);
 
 // === Helpers ===
+
+function makePlanTag(planText) {
+  let tag;
+  do {
+    tag = `plan_${randomBytes(6).toString("hex")}`;
+  } while (planText.includes(tag));
+  return tag;
+}
 
 function emit(obj) {
   process.stdout.write(JSON.stringify(obj) + "\n");
@@ -244,10 +253,14 @@ function main() {
     fail("plan_unreadable", `cannot read plan at ${args.plan}: ${err?.message || err}`);
   }
 
-  // === Build prompt (byte-compat with build-prompt.mjs) ===
+  // === Build prompt ===
+  // Use a per-iteration nonce tag absent from the plan body so literal
+  // closing tags in plan text cannot break out of the untrusted data block.
+  const planTag = makePlanTag(plan);
   let promptOut = template
     .replace("{{RESET_BLOCK}}", resetBlock ? RESET_BLOCK_LITERAL : "")
-    .replace("{{REPO_EVIDENCE_NOTE}}", REPO_EVIDENCE_NOTE);
+    .replace("{{REPO_EVIDENCE_NOTE}}", REPO_EVIDENCE_NOTE)
+    .replaceAll("{{PLAN_TAG}}", planTag);
   // {{PLAN_BODY}} replaced last with function value (regex-special-safe).
   promptOut = promptOut.replace("{{PLAN_BODY}}", () => plan);
 

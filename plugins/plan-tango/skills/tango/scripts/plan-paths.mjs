@@ -17,6 +17,7 @@ import { existsSync, readdirSync, realpathSync, statSync, readFileSync } from "n
 import { homedir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { resolveGitCommand } from "./resolve-cli.mjs";
 
 const MIN_PLAN_BYTES = 200;
 
@@ -181,11 +182,18 @@ function detectRepoFromPlanText(planPath) {
 
 function gitTopLevel(cwd) {
   try {
-    const r = spawnSync("git", ["rev-parse", "--show-toplevel"], {
-      cwd,
-      encoding: "utf8",
-      windowsHide: true,
-    });
+    const gitEntry = resolveGitCommand([process.cwd(), cwd]);
+    if (!gitEntry) return null;
+    const r = spawnSync(
+      gitEntry.command,
+      [...gitEntry.prefixArgs, "rev-parse", "--show-toplevel"],
+      {
+        cwd,
+        encoding: "utf8",
+        shell: false,
+        windowsHide: true,
+      }
+    );
     if (r.status === 0) return r.stdout.trim();
     return null;
   } catch {

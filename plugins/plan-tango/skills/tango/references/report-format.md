@@ -10,10 +10,10 @@ SKILL.md links here from Phase E step 29 with a compact section skeleton inline.
 ```
 Final status: {status}{optional suffix}
 Iterations: {N}
-Codex review calls: {N}
-Codex seconds (total): {T}s
+{reviewer} review calls: {N}
+{reviewer} seconds (total): {T}s
 MALFORMED retries (in-loop): {M}
-Codex re-review calls (after final-fix): {0|1}
+{reviewer} re-review calls (after final-fix): {0|1}
 Final re-review MALFORMED retries: {0|1}
 Opus final-check calls: {0|1} (final_check={never|always})
 Opus final-check MALFORMED retries: {0|1}
@@ -66,7 +66,7 @@ Render only when `state.polish_only_terminal === true` AND `state.polish_advisor
 
 Lead-in paragraph (verbatim, language matches user):
 
-> Codex/Opus reached polish-only severity (only minor/nit findings, zero critical/major). Per severity-aware convergence the loop terminated without applying these — further auto-iters tend to introduce new minor inconsistencies. Review and apply manually if relevant.
+> {reviewer}/Opus reached polish-only severity (only minor/nit findings, zero critical/major). Per severity-aware convergence the loop terminated without applying these — further auto-iters tend to introduce new minor inconsistencies. Review and apply manually if relevant.
 
 Followed by a numbered list, sourced from `state.polish_advisory[]`:
 

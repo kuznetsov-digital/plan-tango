@@ -1,4 +1,9 @@
 node_modules/
+.handoff/
+.env
+*.key
+credentials.json
+secrets/
 *.log
 .DS_Store
 Thumbs.db
